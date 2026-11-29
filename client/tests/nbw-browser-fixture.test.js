@@ -28,6 +28,29 @@ test('fixture deny-external CSP、无proxy/未知API404，不接受非loopback/�
   });
 });
 
+test('idle ordinary fixture only discovers public endpoints; ranking list response owns base-score updates', async () => {
+  await localFixture(async ({ base, request }) => {
+    const idle = await request('/__fixture/nbw/control');
+    assert.deepEqual(idle.data.counts, { endpointDiscovery: 0, oauthConfigWithoutState: 0, oauthConfigWithState: 0, callback: 0, bind: 0 });
+    assert.deepEqual(idle.data.rankingCalls, []);
+
+    assert.equal((await request('/api/nbw/endpoints')).status, 200);
+    const discovered = await request('/__fixture/nbw/control');
+    assert.equal(discovered.data.counts.endpointDiscovery, 1);
+    assert.equal(discovered.data.counts.oauthConfigWithoutState, 0, 'ordinary discovery never asks for unstate config');
+
+    const firstList = await request('/api/rankings?type=hot&limit=10&offset=0');
+    assert.equal(firstList.data.base_scores.adult, 6.1);
+    assert.deepEqual((await request('/__fixture/nbw/control')).data.rankingCalls, [{ type: 'hot', limit: '10', offset: '0' }]);
+    const interactiveList = await request('/api/rankings?type=absorbency&limit=20&offset=0');
+    assert.equal(interactiveList.data.base_scores.adult, 6.4, 'interactive list response carries updated base score');
+    const afterList = await request('/__fixture/nbw/control');
+    assert.equal(afterList.data.rankingCalls.length, 2);
+    assert.ok(afterList.data.rankingCalls.every(call => call.limit !== '1'), 'no self-initiated limit=1 ranking request');
+    assert.equal(afterList.data.counts.oauthConfigWithoutState, 0);
+  });
+});
+
 test('fixture同源GET无Origin走可信Referer，非法Origin不得fallback，新config和callback同snapshot', async () => {
   await localFixture(async ({ base, request }) => {
     const state = 'nbw1_fixture_browser_0123456789';

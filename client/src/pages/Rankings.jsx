@@ -89,27 +89,6 @@ export default function Rankings() {
   //   return () => scrollContainer.removeEventListener('scroll', handleScroll);
   // }, [loadData]);
 
-  // 基准分刷新
-  useEffect(() => {
-    let timer = null;
-    const startPolling = () => {
-      timer = setInterval(async () => {
-        try {
-          const data = await rankingsAPI.get(tab, undefined, isLoggedIn ? undefined : 10, 0, 1);
-          setBaseScores(data.base_scores || { adult: 0, baby: 0 });
-        } catch {}
-      }, 10000);
-    };
-    const stopPolling = () => { if (timer) { clearInterval(timer); timer = null; } };
-    const onVisibility = () => {
-      if (document.hidden) stopPolling();
-      else startPolling();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    if (!document.hidden) startPolling();
-    return () => { stopPolling(); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [tab, isLoggedIn]);
-
   return (
     <>
     <PageLayout hero={{ icon: 'fa-trophy', title: '排行榜', subtitle: '社区纸尿裤排名' }}>

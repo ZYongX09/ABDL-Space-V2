@@ -5,12 +5,15 @@ import RichContent from '../src/components/RichContent.jsx';
 import ImageGrid from '../src/components/ImageGrid.jsx';
 import { NBW_PRIMARY_ORIGIN as P, fetchNBWJSON, refreshNBWEndpoints, registrationNBWURL } from '../src/utils/nbwEndpoints.js';
 import { bindNBWAccount, exchangeNBWCode, initNBWConfig, startNBWBind, startNBWOAuth, verifyNBWState } from '../src/utils/nbwOAuth.js';
+import { initNBWEndpointDiscovery } from '../src/utils/nbwEndpoints.js';
+import { rankingsAPI } from '../src/api.js';
 import { useNBWEndpoints, useNBWOAuth } from '../src/utils/useNBWEndpoints.js';
 
 const cached = Object.freeze({ id: 'stable-fixture-42', uri: `${P}/identity/42`, content: `原正文不改 ${P}/forum.php?mod=viewthread&tid=42&signature=fixture%2Bsig`, avatar: `${P}/fixture-avatar.png`, images: [{ image_url: `${P}/fixture-original.png?sig=a%2Bb`, preview_url: `${P}/fixture-preview.png?sig=a%2Bb`, is_nsfw: false }] });
 function Fixture() {
   const endpoint = useNBWEndpoints(), oauth = useNBWOAuth();
-  const started = React.useRef(false);
+  const started = React.useRef(false), discoveryStarted = React.useRef(false);
+  const [rankings, setRankings] = useState(null);
   const [status, setStatus] = useState('尚未发起请求，NBW冷启动保持占位'), [authorized, setAuthorized] = useState(''), [events, setEvents] = useState(null), [register, setRegister] = useState('');
   // 特意不自动初始化，让浏览器可以在discovery之前查看真实共享渲染组件的占位。
   useEffect(() => {
@@ -44,7 +47,8 @@ function Fixture() {
       <p>{['full', 'read_only', 'local_only'].map(mode => <button key={mode} onClick={() => run(() => control({ remote_mode: mode }))}>{`模式 ${mode}`}</button>)}</p>
       <p>{[['normal', '正常响应'], ['unavailable', '模拟discovery503'], ['invalid', '模拟非法origin'], ['old-server', '模拟旧两字段config'], ['context-expired', '模拟context过期'], ['context-consumed', '模拟context已消费'], ['register-evil', '模拟恶意registrationURL']].map(([scenario, label]) => <button key={scenario} onClick={() => run(() => control({ scenario }))}>{label}</button>)}</p>
       <button onClick={() => run(refresh)}>强制刷新发现</button>{' '}
-      <button onClick={() => run(async () => { if (started.current) return; started.current = true; const cleanup = initNBWConfig(); window.addEventListener('pagehide', cleanup, { once: true }); setStatus('已启动生产30秒/前台刷新'); })}>启用生产TTL观察</button>{' '}
+      <button onClick={() => run(async () => { if (discoveryStarted.current) return; discoveryStarted.current = true; const cleanup = initNBWEndpointDiscovery(); window.addEventListener('pagehide', cleanup, { once: true }); setStatus('已启动公共发现观察'); })}>启动公共端点发现</button>{' '}
+      <button onClick={() => run(async () => { if (started.current) return; started.current = true; const cleanup = initNBWConfig(); window.addEventListener('pagehide', cleanup, { once: true }); setStatus('已启动授权入口30秒/前台刷新'); })}>挂载授权入口观察</button>{' '}
       <button onClick={() => run(async () => setEvents(await fetchNBWJSON('/__fixture/nbw/control')))}>读取本地请求记录</button>
     </section>
     <section aria-label="OAuth控制"><h2>授权与回调</h2>
@@ -55,6 +59,8 @@ function Fixture() {
       <button onClick={() => { sessionStorage.removeItem('nbw_oauth_transaction'); setStatus('已移除context，下次新state回调必须失败且不降code-only'); }}>移除context测试</button>
       <p><button onClick={() => run(() => control({ hold_authorization: true }))}>保持下一授权响应</button>{' '}<button onClick={() => run(() => control({ release_authorization: true }))}>释放被保持的授权响应</button></p>
       <p>入口状态 <strong>{oauth.available ? '可授权' : '未就绪或能力禁用'}</strong></p>
+      <button onClick={() => run(async () => { const data = await rankingsAPI.get('hot', undefined, 10, 0, 20); setRankings(data); setStatus('交互排行榜列表已加载；基准分来自同一响应'); })}>交互加载排行榜列表</button>
+      <p>排行榜基准分 <strong>{rankings?.base_scores ? JSON.stringify(rankings.base_scores) : '尚未加载'}</strong></p>
       <output aria-label="捕获的授权URL" style={{ display: 'block', overflowWrap: 'anywhere' }}>{authorized || '尚未捕获'}</output>
     </section>
     <section aria-label="旧缓存展示"><h2>旧state展示URL（不会修改正文/uri对象）</h2>

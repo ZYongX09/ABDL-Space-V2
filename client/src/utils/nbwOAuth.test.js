@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
-import { NBW_BACKUP_ORIGIN as B, NBW_PRIMARY_ORIGIN as P, adoptNBWEndpoints, getNBWEndpointState } from './nbwEndpoints.js';
-import { bindNBWAccount, exchangeNBWCode, getNBWOAuthStatus, initNBWConfig, nbwRegistrationFields, readNBWAuthorization, startNBWBind, startNBWOAuth, verifyNBWState, whenNBWReady } from './nbwOAuth.js';
+import { NBW_BACKUP_ORIGIN as B, NBW_PRIMARY_ORIGIN as P, adoptNBWEndpoints, getNBWEndpointState, initNBWEndpointDiscovery } from './nbwEndpoints.js';
+import { bindNBWAccount, exchangeNBWCode, getNBWOAuthStatus, initNBWConfig, initNBWOAuthSessionInvalidation, nbwRegistrationFields, readNBWAuthorization, startNBWBind, startNBWOAuth, verifyNBWState, whenNBWReady } from './nbwOAuth.js';
 
 const snapshot = (mode = 'backup', revision = 'oauth-1', remote_mode = 'full') => ({ schema_version: 1, revision, mode, api_origin: mode === 'primary' ? P : B, authorize_origin: mode === 'primary' ? P : B, public_origin: mode === 'primary' ? P : B, media_origin: mode === 'primary' ? P : B, ttl_seconds: 30, remote_mode });
 const authorization = (state, origin = 'https://abdl-space.top', endpoints = snapshot()) => ({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback`, endpoints, authorization_url: `${endpoints.authorize_origin}/oauth/authorize.php?${new URLSearchParams({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback`, response_type: 'code', state })}`, oauth_context: 'opaque.fixture-context', expires_in: 600 });
@@ -53,14 +53,18 @@ test('主/m新授权每次fresh config state，导航仅server backup URL，保�
   assert.equal(new Set(calls.map(call => new URL(call.url, origin).searchParams.get('state'))).size, 4);
 });
 
-test('永久旧config已移除：配置短缓存失败后可重试，前台刷新可观察能力变更', async () => {
+test('配置短缓存失败后可重试，endpoint已有有效TTL时独立刷新config不强刷discovery', async () => {
   await whenNBWReady({ force: true }); assert.equal(getNBWOAuthStatus().available, true);
   const before = calls.length; await whenNBWReady(); assert.equal(calls.length, before);
+  let endpointCalls = 0;
+  globalThis.fetch = async url => { if (url === '/api/nbw/endpoints') endpointCalls++; return Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` }); };
+  await whenNBWReady({ force: true }); assert.equal(endpointCalls, 0, '强制刷新config不可强刷仍在TTL内的公共discovery');
   globalThis.fetch = async () => Response.json({ error: 'PRIVATE', code: 'NBW_ENDPOINTS_UNAVAILABLE' }, { status: 503 });
-  assert.equal(await whenNBWReady({ force: true }), null); assert.equal(getNBWOAuthStatus().available, false); assert.equal(getNBWEndpointState().endpoints, null);
-  globalThis.fetch = async url => url.includes('/endpoints') ? Response.json(snapshot('backup', 'recovery', 'read_only')) : Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` });
+  assert.equal(await whenNBWReady({ force: true }), null); assert.equal(getNBWOAuthStatus().available, false); assert.ok(getNBWEndpointState().endpoints, 'OAuth config failure does not erase still-valid public discovery');
+  adoptNBWEndpoints(snapshot('backup', 'recovery', 'read_only'));
+  globalThis.fetch = async () => Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` });
   await whenNBWReady({ force: true }); assert.equal(getNBWOAuthStatus().available, false);
-  globalThis.fetch = async url => url.includes('/endpoints') ? Response.json(snapshot('backup', 'full-again')) : Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` });
+  adoptNBWEndpoints(snapshot('backup', 'full-again'));
   await whenNBWReady({ force: true }); assert.equal(getNBWOAuthStatus().available, true);
 });
 
@@ -132,13 +136,88 @@ test('并发start单请求；会话/endpointrevision变更丢弃旧config，不�
   config.resolve(); await assert.rejects(old, { code: 'NBW_ENDPOINT_CHANGED' }); assert.equal(navigation.length, 0);
 });
 
-test('App生命周期只有一计时器并cleanup，focus/visibility可刷新，图片hook无fetch', async () => {
-  await whenNBWReady({ force: true });
-  const set = globalThis.setInterval, clear = globalThis.clearInterval; let intervals = 0, cleared = 0;
-  globalThis.setInterval = (_fn, delay) => { assert.equal(delay, 30000); intervals++; return 71; };
-  globalThis.clearInterval = id => { assert.equal(id, 71); cleared++; };
-  try { const cleanup = initNBWConfig(); window.dispatchEvent(new Event('auth-session-changing')); cleanup(); assert.equal(intervals, 1); assert.equal(cleared, 1); }
-  finally { globalThis.setInterval = set; globalThis.clearInterval = clear; }
+test('普通页公共discovery有独立冷启动/TTL/可见恢复；OAuth仅consumer共享挂载并完整cleanup', async () => {
+  const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout;
+  const originalSetInterval = globalThis.setInterval, originalClearInterval = globalThis.clearInterval;
+  const originalNow = Date.now;
+  let fakeNow = originalNow(), nextTimer = 0, intervalCalls = 0;
+  const timers = new Map(), cleared = [], cleanups = [];
+  const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; };
+  globalThis.clearTimeout = id => { cleared.push(id); timers.delete(id); };
+  globalThis.setInterval = () => { intervalCalls++; throw new Error('OAuth lifecycle must use a single expiry timeout, not polling'); };
+  globalThis.clearInterval = () => { throw new Error('unexpected interval cleanup'); };
+  try {
+    adoptNBWEndpoints(snapshot('backup', 'discovery-lifecycle-seed'));
+    fakeNow += 31000;
+    let endpointCalls = 0, configCalls = 0;
+    globalThis.fetch = async url => { if (url === '/api/nbw/endpoints') endpointCalls++; if (url === '/api/auth/nbw/config') configCalls++; return url === '/api/nbw/endpoints' ? Response.json(snapshot('backup', 'discovery-lifecycle')) : Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` }); };
+    const discoveryCleanup = initNBWEndpointDiscovery(); cleanups.push(discoveryCleanup); await settle();
+    assert.equal(endpointCalls, 1, 'expired public discovery cold-starts one shared request');
+    assert.equal(configCalls, 0, 'ordinary page discovery never requests config without state');
+    window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); document.dispatchEvent(new Event('visibilitychange'));
+    await settle(); assert.equal(endpointCalls, 1, 'visible recovery shares in-flight request or valid endpoint TTL');
+    let discoveryTimers = [...timers.entries()].filter(([, timer]) => timer.delay >= 29000);
+    assert.equal(discoveryTimers.length, 1, 'discovery schedules one TTL refresh, not a periodic poll');
+    fakeNow += 31000; window.dispatchEvent(new Event('pageshow')); await settle();
+    assert.equal(endpointCalls, 2, 'visible recovery rediscovers after the published endpoint TTL expires');
+    discoveryTimers = [...timers.entries()].filter(([, timer]) => timer.delay >= 29000);
+    assert.equal(discoveryTimers.length, 1);
+    discoveryCleanup();
+    assert.equal(timers.has(discoveryTimers[0][0]), false, 'discovery cleanup cancels the TTL timer');
+    const endpointCallsAfterCleanup = endpointCalls;
+    fakeNow += 31000; window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); document.dispatchEvent(new Event('visibilitychange'));
+    await settle(); assert.equal(endpointCalls, endpointCallsAfterCleanup, 'discovery listeners are removed on cleanup');
+
+    let configCallsBeforeConsumers = configCalls;
+    const cleanupOne = initNBWConfig(), cleanupTwo = initNBWConfig(); cleanups.push(cleanupOne, cleanupTwo);
+    await settle();
+    assert.equal(configCalls - configCallsBeforeConsumers, 1, 'mounted authorization consumers share one config load');
+    let oauthTimers = [...timers.entries()].filter(([, timer]) => timer.delay >= 29000);
+    assert.equal(oauthTimers.length, 1); assert.ok(oauthTimers[0][1].delay <= 30000);
+    const sharedTimer = oauthTimers[0][0];
+    cleanupOne(); assert.ok(timers.has(sharedTimer), 'shared listeners remain while any consumer is mounted');
+    cleanupTwo(); assert.equal(timers.has(sharedTimer), false, 'last consumer clears timer/listeners');
+    assert.equal(intervalCalls, 0);
+
+    const configCallsAfterCleanup = configCalls;
+    fakeNow += 31000; window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); document.dispatchEvent(new Event('visibilitychange'));
+    await settle(); assert.equal(configCalls, configCallsAfterCleanup, 'OAuth refresh listeners stop when the last consumer leaves');
+
+    const configRequest = pending(); let heldConfigCalls = 0;
+    globalThis.fetch = async url => {
+      if (url === '/api/nbw/endpoints') { endpointCalls++; return Response.json(snapshot('backup', 'held-config-endpoint')); }
+      if (url === '/api/auth/nbw/config') { heldConfigCalls++; return configRequest.promise; }
+      throw new Error(`unexpected request: ${url}`);
+    };
+    const cleanupHeld = initNBWConfig(); cleanups.push(cleanupHeld); await settle();
+    assert.equal(heldConfigCalls, 1, 'expired config starts one request for mounted consumers');
+    window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); document.dispatchEvent(new Event('visibilitychange'));
+    await settle(); assert.equal(heldConfigCalls, 1, 'focus/pageshow/visibility do not duplicate an in-flight config request');
+    cleanupHeld();
+    configRequest.resolve(Response.json({ client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` }));
+    await settle();
+
+    const sessionCleanup = initNBWOAuthSessionInvalidation(); cleanups.push(sessionCleanup);
+    storage.set('nbw_oauth_state', 'existing-oauth-state'); storage.set('nbw_oauth_transaction', '{"context":"fixture"}');
+    window.dispatchEvent(new Event('auth-session-changing'));
+    assert.equal(storage.has('nbw_oauth_state'), false, 'session invalidation stays app-global after config consumers unmount');
+    assert.equal(storage.has('nbw_oauth_transaction'), false);
+    const pendingConfig = pending(); let pendingState;
+    globalThis.fetch = async url => { pendingState = new URL(url, origin).searchParams.get('state'); return pendingConfig.promise; };
+    const starting = startNBWOAuth();
+    assert.ok(pendingState);
+    window.dispatchEvent(new Event('auth-session-changing'));
+    pendingConfig.resolve(Response.json(authorization(pendingState, origin)));
+    await assert.rejects(starting, { code: 'NBW_ENDPOINT_CHANGED' });
+    assert.equal(navigation.length, 0, 'session changes invalidate authorization that is still in flight');
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup();
+    Date.now = originalNow;
+    globalThis.setTimeout = originalSetTimeout; globalThis.clearTimeout = originalClearTimeout;
+    globalThis.setInterval = originalSetInterval; globalThis.clearInterval = originalClearInterval;
+  }
   const hook = readFileSync(new URL('./useNBWEndpoints.js', import.meta.url), 'utf8');
   assert.doesNotMatch(hook, /fetch\(|setInterval|MutationObserver/);
 });

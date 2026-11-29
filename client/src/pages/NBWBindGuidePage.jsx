@@ -15,7 +15,7 @@ export default function NBWBindGuidePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const toast = useToast();
-  const { available: nbwReady } = useNBWOAuth();
+  const { available: nbwReady } = useNBWOAuth(true);
 
   const handleBindExisting = async () => {
     try {
