@@ -334,9 +334,9 @@ function EmailSection({ user, toast }) {
 function NBWBindSection({ user, toast, onUserChange }) {
   const [binding, setBinding] = useState(false);
   const [unbinding, setUnbinding] = useState(false);
-  const { available: nbwReady } = useNBWOAuth();
   const isBound = !!user?.nbw_uid;
   const nbwUsername = user?.nbw_username;
+  const { available: nbwReady } = useNBWOAuth(!isBound);
   const navigate = useNavigate();
 
   const handleUnbind = async () => {

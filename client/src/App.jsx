@@ -7,7 +7,8 @@ import { rememberScroll, restoreScroll } from './utils/navigationState';
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { NsfwProvider } from './contexts/NsfwContext';
-import { initNBWConfig } from './utils/nbwOAuth';
+import { initNBWEndpointDiscovery } from './utils/nbwEndpoints.js';
+import { initNBWOAuthSessionInvalidation } from './utils/nbwOAuth.js';
 import { MobileHeaderProvider, useMobileHeaderActions } from './contexts/MobileHeaderContext';
 import Sidebar from './components/Sidebar';
 import MobileHeader from './components/MobileHeader';
@@ -302,8 +303,10 @@ export default function App() {
     }
   }, [pathname]);
 
-  // 初始化 NBW OAuth 配置
-  useEffect(() => initNBWConfig(), []);
+  // 公共端点发现服务冷启动与可见恢复；无 state OAuth 配置只由授权入口 consumer 请求。
+  useEffect(() => initNBWEndpointDiscovery(), []);
+  // session invalidation 跨路由保持，保护真实 state/context 授权事务。
+  useEffect(() => initNBWOAuthSessionInvalidation(), []);
 
   // 全局键盘快捷键
   useEffect(() => {

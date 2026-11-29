@@ -1,7 +1,8 @@
 /** NewBabyWorld OAuth：短缓存仅用于展示；每次授权都向本站后端取得签名上下文。 */
 import { NBWError, adoptNBWEndpoints, exactNBWFields, fetchNBWJSON, getNBWEndpointState, nbwURLSuffix, refreshNBWEndpoints, subscribeNBWEndpoints } from './nbwEndpoints.js';
 
-let config = null, configExpiresAt = 0, configPromise = null, sessionEpoch = 0;
+let config = null, configExpiresAt = 0, configEndpointEpoch = -1, configPromise = null, sessionEpoch = 0, configRequestId = 0;
+let configConsumers = 0, configLifecycle = null;
 let oauthStatus = Object.freeze({ configured: false, available: false, error: '' });
 const listeners = new Set();
 export const getNBWOAuthStatus = () => oauthStatus;
@@ -10,7 +11,7 @@ function publishStatus(error = '') {
   const endpoint = getNBWEndpointState();
   oauthStatus = Object.freeze({
     configured: !!(config?.clientId && config?.redirectUri),
-    available: !!(config?.clientId && config?.redirectUri && endpoint.endpoints?.remote_mode === 'full' && !endpoint.error && endpoint.expiresAt > Date.now() && configExpiresAt > Date.now()),
+    available: !!(config?.clientId && config?.redirectUri && endpoint.endpoints?.remote_mode === 'full' && !endpoint.error && endpoint.expiresAt > Date.now() && configExpiresAt > Date.now() && configEndpointEpoch === endpoint.epoch),
     error: error || endpoint.error,
   });
   for (const listener of listeners) listener();
@@ -21,36 +22,86 @@ function readClientConfig(data) {
   return { clientId: data.client_id, redirectUri: data.redirect_uri };
 }
 export function isNBWConfigured() { return oauthStatus.available; }
+
 export function whenNBWReady({ force = false } = {}) {
-  if (!force && config && Date.now() < configExpiresAt && !getNBWEndpointState().error) return Promise.resolve(config);
+  if (!force && config && Date.now() < configExpiresAt && !getNBWEndpointState().error && configEndpointEpoch === getNBWEndpointState().epoch) return Promise.resolve(config);
   if (configPromise) return configPromise;
+  if (config && configExpiresAt <= Date.now()) { configExpiresAt = 0; publishStatus(); }
+  const ticket = sessionEpoch, requestId = ++configRequestId;
   configPromise = (async () => {
     try {
-      await refreshNBWEndpoints({ force });
-      config = readClientConfig(await fetchNBWJSON('/api/auth/nbw/config'));
+      // OAuth展示配置与公共端点独立遵循TTL；单独刷新config不强刷discovery。
+      await refreshNBWEndpoints();
+      const endpoint = getNBWEndpointState();
+      const client = readClientConfig(await fetchNBWJSON('/api/auth/nbw/config'));
+      if (ticket !== sessionEpoch || endpoint.epoch !== getNBWEndpointState().epoch) throw new NBWError('NBW_ENDPOINT_CHANGED');
+      if (requestId !== configRequestId) return null;
+      config = client;
+      configEndpointEpoch = endpoint.epoch;
       configExpiresAt = Math.min(getNBWEndpointState().expiresAt, Date.now() + 30000);
       publishStatus(); return config;
     } catch (error) {
-      configExpiresAt = 0; publishStatus(error.message); return null;
-    } finally { configPromise = null; }
+      if (requestId === configRequestId) { configExpiresAt = 0; publishStatus(error.message); }
+      return null;
+    } finally { if (requestId === configRequestId) configPromise = null; }
   })();
   return configPromise;
 }
 
-/** 应用挂载负责刷新与取消订阅；不永久缓存失败 Promise，不宣称全局即时推送。 */
-export function initNBWConfig() {
-  void whenNBWReady();
-  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
-  const refresh = () => { if (document.visibilityState !== 'hidden') void whenNBWReady({ force: true }); };
+/** Session invalidation stays app-scoped; config refresh resources are consumer-scoped. */
+export function initNBWOAuthSessionInvalidation() {
+  if (typeof window === 'undefined') return () => {};
   const invalidate = () => { sessionEpoch += 1; sessionStorage.removeItem('nbw_oauth_state'); sessionStorage.removeItem('nbw_oauth_transaction'); };
-  const timer = setInterval(refresh, 30000);
-  window.addEventListener('focus', refresh);
-  window.addEventListener('pageshow', refresh);
   window.addEventListener('auth-session-changing', invalidate);
-  document.addEventListener('visibilitychange', refresh);
+  return () => window.removeEventListener('auth-session-changing', invalidate);
+}
+
+/** 仅挂载显示授权入口的consumer请求无state config；最后一个离开时清理刷新资源。 */
+export function initNBWConfig() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  configConsumers += 1;
+  if (configConsumers === 1) {
+    const lifecycle = { active: true, timer: null, stop: null };
+    const scheduleRefresh = () => {
+      if (lifecycle.timer !== null) clearTimeout(lifecycle.timer);
+      lifecycle.timer = null;
+      if (!lifecycle.active || document.visibilityState === 'hidden') return;
+      const delay = configExpiresAt > Date.now() ? Math.max(1, configExpiresAt - Date.now()) : 30000;
+      lifecycle.timer = setTimeout(() => {
+        lifecycle.timer = null;
+        if (document.visibilityState === 'hidden') return;
+        void whenNBWReady().finally(scheduleRefresh);
+      }, delay);
+    };
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void whenNBWReady().finally(scheduleRefresh);
+    };
+    lifecycle.stop = () => {
+      lifecycle.active = false;
+      if (lifecycle.timer !== null) clearTimeout(lifecycle.timer);
+      lifecycle.timer = null;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+      unsubscribe();
+    };
+    const unsubscribe = subscribeNBWEndpoints(scheduleRefresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    configLifecycle = lifecycle;
+    refresh();
+  }
+  let released = false;
   return () => {
-    clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('pageshow', refresh);
-    window.removeEventListener('auth-session-changing', invalidate); document.removeEventListener('visibilitychange', refresh);
+    if (released) return;
+    released = true;
+    configConsumers = Math.max(0, configConsumers - 1);
+    if (!configConsumers) {
+      configLifecycle?.stop?.();
+      configLifecycle = null;
+    }
   };
 }
 function generateState(bind) {
@@ -85,7 +136,7 @@ async function start(bind) {
     if (session !== sessionEpoch || endpointEpoch !== getNBWEndpointState().epoch) throw new NBWError('NBW_ENDPOINT_CHANGED');
     // 新协议错误绝不降成旧两字段配置或硬编码 primary；只有 server 提供的精确 URL 可跳转。
     const authorization = readNBWAuthorization(data, state, window.location.origin);
-    config = authorization.client; configExpiresAt = getNBWEndpointState().expiresAt; publishStatus();
+    config = authorization.client; configEndpointEpoch = getNBWEndpointState().epoch; configExpiresAt = getNBWEndpointState().expiresAt; publishStatus();
     sessionStorage.setItem('nbw_oauth_transaction', JSON.stringify({ state, context: authorization.context, origin: window.location.origin, expiresAt: Date.now() + 600000, bind }));
     sessionStorage.setItem('nbw_oauth_state', state);
     window.location.assign(authorization.authorizationURL);

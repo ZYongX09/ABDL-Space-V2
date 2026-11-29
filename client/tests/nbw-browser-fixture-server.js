@@ -8,8 +8,10 @@ import { NBW_PRIMARY_ORIGIN as P, NBW_BACKUP_ORIGIN as B } from '../src/utils/nb
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-src 'none'; font-src 'self' data:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
 export async function createNBWBrowserFixture({ port = 8796, ui = true } = {}) {
   let mode = 'backup', revision = 1, remoteMode = 'full', scenario = 'normal', delay = 0, holdAuthorization = false;
+  const rankingCalls = [];
   const waiting = new Set();
   const contexts = new Map(), events = [];
+  const counts = { endpointDiscovery: 0, oauthConfigWithoutState: 0, oauthConfigWithState: 0, callback: 0, bind: 0 };
   const boundedEvent = event => { events.push(event); if (events.length > 100) events.shift(); };
   const endpoints = () => ({ schema_version: 1, revision: `fixture-${revision}`, mode, api_origin: mode === 'primary' ? P : B, authorize_origin: mode === 'primary' ? P : B, public_origin: mode === 'primary' ? P : B, media_origin: mode === 'primary' ? P : B, ttl_seconds: 30, remote_mode: remoteMode });
   const controls = new Set(['mode', 'remote_mode', 'scenario', 'delay_ms', 'reset', 'hold_authorization', 'release_authorization']);
@@ -43,7 +45,7 @@ export async function createNBWBrowserFixture({ port = 8796, ui = true } = {}) {
             || body.remote_mode !== undefined && !['full', 'read_only', 'local_only'].includes(body.remote_mode)
             || body.scenario !== undefined && !scenarios.includes(body.scenario)
             || body.delay_ms !== undefined && (!Number.isInteger(body.delay_ms) || body.delay_ms < 0 || body.delay_ms > 3000)) { finish(422, { error: '无效本地控制参数' }); return; }
-          if (body.reset === true) { mode = 'backup'; revision++; remoteMode = 'full'; scenario = 'normal'; delay = 0; contexts.clear(); events.length = 0; holdAuthorization = false; for (const release of waiting) release(); }
+          if (body.reset === true) { mode = 'backup'; revision++; remoteMode = 'full'; scenario = 'normal'; delay = 0; contexts.clear(); events.length = 0; rankingCalls.length = 0; Object.keys(counts).forEach(key => { counts[key] = 0; }); holdAuthorization = false; for (const release of waiting) release(); }
           if (typeof body.hold_authorization === 'boolean') holdAuthorization = body.hold_authorization;
           if (body.release_authorization === true) { holdAuthorization = false; for (const release of waiting) release(); }
           if (body.mode !== undefined) { mode = body.mode; revision++; }
@@ -51,9 +53,14 @@ export async function createNBWBrowserFixture({ port = 8796, ui = true } = {}) {
           if (body.scenario !== undefined) scenario = body.scenario;
           if (body.delay_ms !== undefined) delay = body.delay_ms;
         } else if (req.method !== 'GET') { finish(405, { error: '仅GET/POST' }); return; }
-        finish(200, { endpoints: endpoints(), scenario, delay_ms: delay, hold_authorization: holdAuthorization, waiting: waiting.size, scenarios, events: [...events], safety: '外部图片/iframe/API由CSP阻断，authorize只捕获URL绝不导航或访问NBW' }); return;
+        finish(200, { endpoints: endpoints(), scenario, delay_ms: delay, hold_authorization: holdAuthorization, waiting: waiting.size, scenarios, counts: { ...counts }, rankingCalls: [...rankingCalls], events: [...events], safety: '外部图片/iframe/API由CSP阻断，authorize只捕获URL绝不导航或访问NBW' }); return;
+      }
+      if (url.pathname === '/api/rankings') {
+        rankingCalls.push({ type: url.searchParams.get('type'), limit: url.searchParams.get('limit'), offset: url.searchParams.get('offset') });
+        finish(200, { rankings: [{ id: 42, brand: 'fixture', model: 'ranking', avg_score: 8.2, rating_count: 2 }], base_scores: { adult: rankingCalls.length === 1 ? 6.1 : 6.4, baby: 6.5 }, total: 1, hasMore: false }); return;
       }
       if (url.pathname === '/api/nbw/endpoints') {
+        counts.endpointDiscovery++;
         const data = endpoints();
         boundedEvent({ path: url.pathname, revision: data.revision });
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
@@ -62,6 +69,8 @@ export async function createNBWBrowserFixture({ port = 8796, ui = true } = {}) {
       }
       if (url.pathname === '/api/auth/nbw/config') {
         const state = url.searchParams.get('state');
+        if (state) counts.oauthConfigWithState++;
+        else counts.oauthConfigWithoutState++;
         if (!state || scenario === 'old-server') { finish(200, { client_id: 'fixture-client', redirect_uri: `${origin}/auth/nbw/callback` }); return; }
         const explicit = req.headers.origin, referer = req.headers.referer;
         let refererOrigin; try { refererOrigin = referer ? new URL(referer).origin : null; } catch {}
@@ -78,6 +87,7 @@ export async function createNBWBrowserFixture({ port = 8796, ui = true } = {}) {
         finish(200, { client_id: 'fixture-client', redirect_uri: redirect, endpoints: data, authorization_url: `${data.authorize_origin}/oauth/authorize.php?${new URLSearchParams({ client_id: 'fixture-client', redirect_uri: redirect, response_type: 'code', state })}`, oauth_context: context, expires_in: 600 }); return;
       }
       if (['/api/auth/nbw/callback', '/api/auth/nbw/bind'].includes(url.pathname)) {
+        counts[url.pathname.endsWith('/bind') ? 'bind' : 'callback']++;
         const context = contexts.get(body?.oauth_context);
         if (!context || context.state !== body?.state || !/^fixture-code-[A-Za-z0-9_-]+$/.test(body?.code || '')) { finish(400, { error: '本地上下文无效', code: 'NBW_OAUTH_CONTEXT_INVALID' }); return; }
         if (context.used || scenario === 'context-consumed') { finish(409, { error: '本地上下文已消费', code: 'NBW_OAUTH_CONTEXT_CONSUMED' }); return; }

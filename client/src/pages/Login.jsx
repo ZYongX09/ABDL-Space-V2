@@ -42,7 +42,7 @@ export default function Login() {
   const canSubmit = !loading && (!needCaptcha || verified) && consented && minorConsented;
   const isPasswordPlain = passwordRevealed && password.length > 0;
   const isTyping = emailFocused && login.length > 0;
-  const { available: nbwConfigured, error: nbwError } = useNBWOAuth();
+  const { available: nbwConfigured, error: nbwError } = useNBWOAuth(true);
 
   const isPWA = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
   // PWA 模式下始终显示安全识别选项

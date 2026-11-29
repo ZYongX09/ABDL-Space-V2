@@ -120,6 +120,56 @@ export async function refreshNBWEndpoints({ force = false } = {}) {
   return request;
 }
 
+// App生命周期管理公共discovery；OAuth config仅由其UI consumer按需读取。
+let discoveryConsumers = 0, discoveryLifecycle = null;
+export function initNBWEndpointDiscovery() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  discoveryConsumers += 1;
+  if (discoveryConsumers === 1) {
+    const lifecycle = { active: true, timer: null, stop: null };
+    const schedule = () => {
+      if (lifecycle.timer !== null) clearTimeout(lifecycle.timer);
+      lifecycle.timer = null;
+      if (!lifecycle.active || document.visibilityState === 'hidden') return;
+      const delay = state.endpoints && !state.error ? Math.max(0, state.expiresAt - Date.now()) : 30000;
+      lifecycle.timer = setTimeout(() => {
+        lifecycle.timer = null;
+        if (document.visibilityState === 'hidden') return;
+        void refreshNBWEndpoints().catch(() => {}).finally(schedule);
+      }, delay);
+    };
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void refreshNBWEndpoints().catch(() => {}).finally(schedule);
+    };
+    const unsubscribe = subscribeNBWEndpoints(schedule);
+    lifecycle.stop = () => {
+      lifecycle.active = false;
+      if (lifecycle.timer !== null) clearTimeout(lifecycle.timer);
+      lifecycle.timer = null;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+      unsubscribe();
+    };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    discoveryLifecycle = lifecycle;
+    refresh();
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    discoveryConsumers = Math.max(0, discoveryConsumers - 1);
+    if (!discoveryConsumers) {
+      discoveryLifecycle?.stop?.();
+      discoveryLifecycle = null;
+    }
+  };
+}
+
 // 只接受字面两 origin；不把 WHATWG 的百分号主机、默认端口、userinfo、反斜杠归一化当可信。
 // 返回原始后缀而非 URL.href，保持资源签名、path/query/hash 的逐字节语义。
 export function nbwURLSuffix(value) {
