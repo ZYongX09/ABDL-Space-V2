@@ -3,13 +3,22 @@ import { QRCodeSVG } from 'qrcode.react';
 import { appVersionAPI } from '../api';
 import { useDownloadScreenshots } from './useDownloadScreenshots.js';
 import { normalizeRelease } from './appDownloadRelease';
-import { FeatureShowcase, HeroScreenshots, Icon, ScreenshotGallery } from './AppDownloadShowcase.jsx';
+import { FeatureShowcase, HeroCopy, HeroScreenshots, Icon, ScreenshotGallery } from './AppDownloadShowcase.jsx';
+import { DOWNLOAD_HERO_MOTION, heroCopyTiming } from './appDownloadPresentation.js';
 import './AppDownload.css';
 
 const SCREENSHOT_FEATURES = ['community', 'rankings', 'reading'];
 const OFFICIAL_PAGE = 'https://abdl-space.top/app';
 const THEME_KEY = 'abdl-app-download-theme';
 const THEMES = [['light', '浅色'], ['system', '跟随系统'], ['dark', '深色']];
+const HERO_TITLE = ['宝宝们的日常', '都在ABDL Space'];
+const HERO_SUBTITLE = '面向 ABDL 社区的移动端应用，提供社区动态、纸尿裤评分与榜单、小说等功能。';
+const HERO_COPY_TIMING = heroCopyTiming(HERO_TITLE, HERO_SUBTITLE);
+const HERO_STYLE = {
+  '--adl-title-duration': `${DOWNLOAD_HERO_MOTION.titleDuration}ms`,
+  '--adl-subtitle-duration': `${DOWNLOAD_HERO_MOTION.subtitleDuration}ms`,
+  '--adl-light-duration': `${DOWNLOAD_HERO_MOTION.lightDuration}ms`,
+};
 
 const FEATURES = [
   {
@@ -143,14 +152,12 @@ export default function AppDownload() {
         </div>
       </header>
       <main>
-        <section className={`adl-hero${Object.values(images).some(Boolean) ? '' : ' adl-hero-no-images'}`} aria-labelledby="adl-title">
-          <div className="adl-hero-copy">
-            <h1 id="adl-title">宝宝们的日常<br />都在ABDL Space</h1>
-            <p className="adl-intro">面向 ABDL 社区的移动端应用，提供社区动态、纸尿裤评分与榜单、小说等功能。</p>
+        <section className={`adl-hero${Object.values(images).some(Boolean) ? '' : ' adl-hero-no-images'}`} aria-labelledby="adl-title" style={HERO_STYLE}>
+          <HeroCopy title={HERO_TITLE} subtitle={HERO_SUBTITLE} timing={HERO_COPY_TIMING}>
             <DownloadActions release={release} retry={retry} />
             <ReleaseMeta release={release} />
-          </div>
-          <HeroScreenshots features={FEATURES} images={images} header={header} />
+          </HeroCopy>
+          <HeroScreenshots features={FEATURES} images={images} header={header} theme={theme} copyEnd={HERO_COPY_TIMING.end} />
         </section>
 
         <FeatureShowcase features={FEATURES} images={images} header={header} />
