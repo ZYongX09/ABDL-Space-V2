@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { adjacentGalleryId, featureAtReadingLine, galleryEdges, heroDeadline, heroIntroVisible, heroRemaining, nextGalleryOffset, watchHeroImages } from './appDownloadPresentation.js';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import {
+  DOWNLOAD_HERO_MOTION, adjacentGalleryId, featureAtReadingLine, galleryEdges,
+  heroIntroVisible, nextGalleryOffset, scheduleHeroIntro, watchHeroImages,
+} from './appDownloadPresentation.js';
 
 const HERO_POSITIONS = ['center', 'left', 'right'];
-const HERO_WAIT_MS = 900;
-const HERO_RUN_MS = 760;
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 const DESKTOP_FEATURES = '(min-width: 761px) and (min-height: 640px)';
 const EMPTY_EDGES = { overflow: false, start: true, end: true };
@@ -28,63 +29,108 @@ function Phone({ feature, image, decorative = false, loading }) {
   </span>;
 }
 
-export function HeroScreenshots({ features, images, header }) {
+function HeroLine({ runs }) {
+  return <>{runs.map((run, index) => typeof run === 'string'
+    ? <Fragment key={index}>{run}</Fragment>
+    : <span className={`adl-hero-word${run.length > 1 ? ' adl-hero-word-group' : ''}`} key={index}>
+      {run.map(({ glyph, delay }, i) => <span className="adl-hero-glyph" style={{ '--adl-glyph-delay': `${delay}ms` }} key={i}>{glyph}</span>)}
+    </span>)}</>;
+}
+
+export function HeroCopy({ title, subtitle, timing, children }) {
+  return <div className="adl-hero-copy">
+    <h1 id="adl-title" aria-label={title.join(' ')}>
+      <span aria-hidden="true"><HeroLine runs={timing.title[0]} /><br /><HeroLine runs={timing.title[1]} /></span>
+    </h1>
+    <p className="adl-intro">
+      <span className="adl-hero-screen-reader">{subtitle}</span>
+      <span aria-hidden="true"><HeroLine runs={timing.subtitle} /></span>
+    </p>
+    {children}
+  </div>;
+}
+
+function pause(ms, signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) { resolve(); return; }
+    function finish() {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    const timer = window.setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+export function HeroScreenshots({ features, images, header, theme, copyEnd }) {
   const stage = useRef(null);
   const spent = useRef(false);
-  const deadline = useRef(null);
-  const [intro, setIntro] = useState(null);
   const present = features.filter(feature => images[feature.id]);
   const sources = JSON.stringify(present.map(({ id }) => [id, images[id].url]));
 
   useEffect(() => {
-    if (spent.current) { setIntro(null); return; }
     const element = stage.current;
-    if (!element) return;
+    const hero = element?.closest('.adl-hero');
+    if (!element || !hero || spent.current) return;
     const motion = window.matchMedia(REDUCED_MOTION);
+    const scheme = window.matchMedia('(prefers-color-scheme: light)');
     const eligible = () => {
-      const { top, bottom } = element.getBoundingClientRect();
+      const { top, bottom } = hero.getBoundingClientRect();
       return heroIntroVisible({ reduced: motion.matches, hidden: document.hidden, hash: window.location.hash,
         top, bottom, headerBottom: header.current?.getBoundingClientRect().bottom ?? 0, viewportHeight: window.innerHeight });
     };
-    if (!eligible()) { spent.current = true; return; }
-
     const controller = new AbortController();
     const { signal } = controller;
-    let endTimer;
-    function finish() {
-      spent.current = true;
+    let cancelStart;
+    function clear() {
       controller.abort();
-      window.clearTimeout(endTimer);
-      setIntro(null);
+      cancelStart?.();
+      delete hero.dataset.textEnter;
+      delete element.dataset.lightEnter;
+      element.querySelectorAll('[data-enter]').forEach(phone => phone.removeAttribute('data-enter'));
     }
+    function finish() { spent.current = true; clear(); }
     const check = () => { if (!eligible()) finish(); };
     window.addEventListener('scroll', check, { passive: true, signal });
     window.addEventListener('resize', check, { signal });
     window.addEventListener('hashchange', check, { signal });
     document.addEventListener('visibilitychange', check, { signal });
     motion.addEventListener('change', check, { signal });
+    if (theme === 'system') scheme.addEventListener('change', finish, { signal });
 
-    const photos = Array.from(element.querySelectorAll('img'));
-    deadline.current = heroDeadline(deadline.current, HERO_WAIT_MS);
-    watchHeroImages(photos, { signal, timeout: heroRemaining(deadline.current) }).then(ready => {
-      if (signal.aborted) return;
-      const positions = ready.flatMap((ok, index) => ok ? [photos[index].closest('[data-hero-position]')?.dataset.heroPosition] : []);
-      if (!eligible() || !positions.length) { finish(); return; }
+    cancelStart = scheduleHeroIntro(() => {
+      if (!eligible()) { finish(); return; }
       spent.current = true;
-      setIntro({ sources, positions });
-      endTimer = window.setTimeout(finish, HERO_RUN_MS);
+      hero.dataset.textEnter = '';
+      const photos = Array.from(element.querySelectorAll('img'));
+      void (async () => {
+        const phones = photos.length ? (async () => {
+          const [ready] = await Promise.all([
+            watchHeroImages(photos, { signal, timeout: DOWNLOAD_HERO_MOTION.imageWait }),
+            pause(DOWNLOAD_HERO_MOTION.phoneStart, signal),
+          ]);
+          if (signal.aborted || !eligible() || !ready.some(Boolean)) return;
+          ready.forEach((ok, index) => {
+            const phone = photos[index].closest('[data-hero-position]');
+            if (ok && phone && element.contains(phone)) phone.dataset.enter = '';
+          });
+          element.dataset.lightEnter = '';
+          await pause(DOWNLOAD_HERO_MOTION.lightDuration, signal);
+        })() : null;
+        await Promise.all([pause(copyEnd, signal), phones]);
+        if (!signal.aborted) finish();
+      })();
     });
-    return () => { controller.abort(); window.clearTimeout(endTimer); };
-  }, [sources, header]);
+    return clear;
+  }, [sources, header, theme, copyEnd]);
 
-  if (!present.length) return null;
-  return <div ref={stage} className="adl-hero-stage" aria-hidden="true">
+  return <div ref={stage} className="adl-hero-stage" data-empty={!present.length || undefined} aria-hidden="true">
     {present.map((feature, index) => {
       const image = images[feature.id];
       const position = HERO_POSITIONS[index];
-      const entering = intro?.sources === sources && intro.positions.includes(position);
       return <div className={`adl-hero-phone adl-hero-phone-${position}`} key={position} data-hero-position={position}
-        data-enter={entering || undefined} style={{ '--adl-phone-ratio': image.width / image.height }}>
+        style={{ '--adl-phone-ratio': image.width / image.height }}>
         <Phone feature={feature} image={image} decorative />
       </div>;
     })}
@@ -153,6 +199,8 @@ export function FeatureShowcase({ features, images, header }) {
         ))}
       </div>
       {hasImages && <div className="adl-feature-stage" data-tone={feature.tone}>
+        {features.map(entry => <div className="adl-feature-wash" key={entry.id} data-tone={entry.tone}
+          data-current={entry.id === feature.id || undefined} aria-hidden="true" />)}
         <div className="adl-feature-art">
           {image && <div className="adl-feature-preview" key={feature.id} style={{ '--adl-phone-ratio': image.width / image.height }}>
             <Phone feature={feature} image={image} loading="lazy" />
@@ -197,11 +245,16 @@ export function ScreenshotGallery({ features, images }) {
     observer?.observe(element);
     observer?.observe(track.current);
     element.addEventListener('scroll', sync, { passive: true });
+    element.addEventListener('load', sync, true);
     window.addEventListener('resize', sync);
     sync();
+    // Recheck after initial layout even if an embedded browser defers resize observations.
+    const layoutTimer = window.setTimeout(sync, 180);
     return () => {
+      window.clearTimeout(layoutTimer);
       observer?.disconnect();
       element.removeEventListener('scroll', sync);
+      element.removeEventListener('load', sync, true);
       window.removeEventListener('resize', sync);
     };
   }, [count]);

@@ -1,3 +1,42 @@
+export const DOWNLOAD_HERO_MOTION = Object.freeze({
+  titleDuration: 860, titleStep: 68, subtitleStart: 510, subtitleDuration: 610, subtitleStep: 6,
+  phoneStart: 780, imageWait: 900, lightDuration: 900,
+});
+
+const heroSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'grapheme' }) : null;
+
+// Spaces do not take a beat. Group Latin runs so the app name wraps like ordinary text.
+export function heroGlyphRuns(text, { start = 0, step = 0 } = {}) {
+  let index = 0;
+  const glyphs = heroSegmenter ? Array.from(heroSegmenter.segment(text), part => part.segment) : Array.from(text);
+  const runs = [];
+  let word;
+  for (const glyph of glyphs) {
+    if (/^\s+$/u.test(glyph)) { runs.push(glyph); word = undefined; continue; }
+    const entry = { glyph, delay: start + index++ * step };
+    if (/^[\p{Script=Latin}\p{N}]\p{M}*$/u.test(glyph)) {
+      if (!word) { word = []; runs.push(word); }
+      word.push(entry);
+    } else {
+      runs.push([entry]);
+      word = undefined;
+    }
+  }
+  return runs;
+}
+
+export function heroCopyTiming([first, second], subtitle) {
+  const { titleDuration, titleStep, subtitleStart, subtitleDuration, subtitleStep } = DOWNLOAD_HERO_MOTION;
+  const glyphCount = runs => runs.reduce((count, run) => count + (typeof run === 'string' ? 0 : run.length), 0);
+  const firstRuns = heroGlyphRuns(first, { step: titleStep });
+  const secondStart = glyphCount(firstRuns) * titleStep;
+  const secondRuns = heroGlyphRuns(second, { start: secondStart, step: titleStep });
+  const subtitleRuns = heroGlyphRuns(subtitle, { start: subtitleStart, step: subtitleStep });
+  const titleEnd = titleDuration + Math.max(0, glyphCount(firstRuns) + glyphCount(secondRuns) - 1) * titleStep;
+  const subtitleEnd = subtitleStart + subtitleDuration + Math.max(0, glyphCount(subtitleRuns) - 1) * subtitleStep;
+  return { title: [firstRuns, secondRuns], subtitle: subtitleRuns, end: Math.max(titleEnd, subtitleEnd) };
+}
+
 // Only decoded images join the intro; a slow or failed image cannot block the page.
 export function watchHeroImages(images, { signal, timeout = 900 } = {}) {
   if (!images.length || signal?.aborted) return Promise.resolve([]);
@@ -44,13 +83,23 @@ export function heroIntroVisible({ reduced, hidden, hash, top, bottom, headerBot
   return !reduced && !hidden && (!hash || hash === '#top') && top < viewportHeight && bottom > headerBottom;
 }
 
-/** One deadline per mount: a late manifest cannot delay the intro forever. */
-export function heroDeadline(previous, wait) {
-  return previous ?? Date.now() + wait;
-}
-
-export function heroRemaining(deadline) {
-  return Math.max(0, deadline - Date.now());
+// Give scroll restoration a frame without relying on a frame arriving in an embedded preview.
+export function scheduleHeroIntro(run, clock = window) {
+  let pending = true;
+  function cancel() {
+    if (!pending) return;
+    pending = false;
+    clock.cancelAnimationFrame(frame);
+    clock.clearTimeout(fallback);
+  }
+  function start() {
+    if (!pending) return;
+    cancel();
+    run();
+  }
+  const frame = clock.requestAnimationFrame(start);
+  const fallback = clock.setTimeout(start, 120);
+  return cancel;
 }
 
 export function featureAtReadingLine(tops, headerBottom, viewportHeight) {
