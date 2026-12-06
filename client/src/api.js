@@ -1079,6 +1079,8 @@ export const merchantAPI = {
 // =====================================================================
 // 管理 Admin（后端 /api/admin/*）
 // =====================================================================
+export const POST_CONTENT_WARNING_LIMIT = 500;
+
 export const adminAPI = {
   ...createAppClientsAPI(apiFetch),
   ...createAppAIAPI(apiFetch),
@@ -1212,6 +1214,24 @@ export const adminAPI = {
       images: (post.images || []).map(image => ({ ...image, is_nsfw: !!hasNsfw })),
     } : post));
     return { has_nsfw: !!hasNsfw };
+  },
+
+  setPostContentWarning: async (id, value) => {
+    if (typeof value !== 'string') throw new Error('内容警告必须为文本');
+    const spoiler_text = value.trim();
+    if (spoiler_text.length > POST_CONTENT_WARNING_LIMIT) throw new Error(`内容警告最多 ${POST_CONTENT_WARNING_LIMIT} 个字符单位`);
+    if (USE_API) {
+      const result = await apiFetch(`/api/admin/posts/${encodeURIComponent(id)}/content-warning`, {
+        method: 'PATCH',
+        body: JSON.stringify({ spoiler_text }),
+      });
+      if (typeof result?.spoiler_text !== 'string') throw new Error('服务器未返回有效的内容警告');
+      return result;
+    }
+    const posts = LS.get('posts') || [];
+    if (!posts.some(post => String(post.id) === String(id))) throw new Error('帖子不存在');
+    LS.set('posts', posts.map(post => String(post.id) === String(id) ? { ...post, spoiler_text } : post));
+    return { spoiler_text };
   },
 
   deletePost: async (id) => {

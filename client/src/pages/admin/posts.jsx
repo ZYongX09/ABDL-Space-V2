@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { adminAPI } from '../../api';
+import { adminAPI, POST_CONTENT_WARNING_LIMIT } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import PostModerationModal from '../../postModeration/Modal.jsx';
 import AdminLayout from './layout';
-import { Card, Pill, Pagination, Loading, Empty, ErrorBox, UserCell, useConfirm, StatCard } from './ui';
+import { Card, Modal, FormField, Pill, Pagination, Loading, Empty, ErrorBox, UserCell, useConfirm, StatCard } from './ui';
 import { fmtFull, fmtNum } from './util';
 import './moderation-ux.css';
 
@@ -21,6 +21,7 @@ export default function AdminPosts() {
   const [resource, setResource] = useState({ key: '', items: null, loading: true, error: '', pagination: { page: 1, total: 0, totalPages: 1 } });
   const [busy, setBusy] = useState({});
   const [actionErrors, setActionErrors] = useState({});
+  const [warningEditor, setWarningEditor] = useState(null);
   const queryRef = useRef(query);
   const requestSeq = useRef(0);
   const alive = useRef(false);
@@ -62,6 +63,9 @@ export default function AdminPosts() {
   const error = current ? resource.error : '';
   const pagination = resource.pagination;
   const draftChanged = q.trim() !== query.q;
+  const warningLength = warningEditor?.draft.trim().length ?? 0;
+  const warningTooLong = warningLength > POST_CONTENT_WARNING_LIMIT;
+  const warningSaving = busy[warningEditor?.id] === 'warning';
 
   const applySearch = (event) => {
     event.preventDefault();
@@ -80,7 +84,7 @@ export default function AdminPosts() {
   // 锁按帖子隔离；确认期间也占锁，防止重复提交或覆盖其他记录的忙碌状态。
   const runAction = async (post, action, options, execute, successText) => {
     const id = String(post.id);
-    if (loading || error || actionLocks.current.has(id)) return;
+    if (loading || error || warningEditor?.id === id || actionLocks.current.has(id)) return;
     actionLocks.current.add(id);
     setBusy(previous => ({ ...previous, [id]: action }));
     setActionErrors(previous => ({ ...previous, [id]: '' }));
@@ -128,8 +132,52 @@ export default function AdminPosts() {
     danger: true,
   }, () => adminAPI.deletePost(post.id), '帖子已删除');
 
+  const openWarning = (post) => {
+    const id = String(post.id);
+    if (loading || error || warningEditor || actionLocks.current.has(id)) return;
+    const original = post.spoiler_text ?? '';
+    setWarningEditor({ id, original, draft: original, error: '' });
+  };
+
+  const closeWarning = () => {
+    if (warningEditor && !actionLocks.current.has(warningEditor.id)) setWarningEditor(null);
+  };
+
+  const changeWarning = (value) => {
+    if (!warningEditor || actionLocks.current.has(warningEditor.id)) return;
+    setWarningEditor(previous => ({ ...previous, draft: value, error: '' }));
+  };
+
+  const saveWarning = async (clear = false) => {
+    if (!warningEditor) return;
+    const { id, original, draft } = warningEditor;
+    const value = clear ? '' : draft.trim();
+    if (value === original || value.length > POST_CONTENT_WARNING_LIMIT || actionLocks.current.has(id)) return;
+    actionLocks.current.add(id);
+    setBusy(previous => ({ ...previous, [id]: 'warning' }));
+    setWarningEditor(previous => ({ ...previous, error: '' }));
+    try {
+      const { spoiler_text } = await adminAPI.setPostContentWarning(id, value);
+      if (!alive.current) return;
+      setResource(previous => ({ ...previous, items: previous.items?.map(post => String(post.id) === id ? { ...post, spoiler_text } : post) ?? null }));
+      setWarningEditor(null);
+      toast.success(spoiler_text ? '内容警告已保存' : '内容警告已清除');
+      await load(queryRef.current);
+    } catch (failure) {
+      if (alive.current) {
+        const message = failure.message || '更新内容警告失败，请重试';
+        setWarningEditor(previous => ({ ...previous, error: message }));
+        toast.error(message);
+      }
+    } finally {
+      actionLocks.current.delete(id);
+      if (alive.current) setBusy(previous => { const next = { ...previous }; delete next[id]; return next; });
+    }
+  };
+
   const renderContent = (post) => (
     <div className="ac-mod-copy">
+      {post.spoiler_text && <p className="ac-mod-content"><strong>内容警告：</strong>{post.spoiler_text}</p>}
       <div className="ac-mod-preview">{post.content || '(空内容)'}</div>
       {post.content && <details className="ac-mod-details"><summary>查看完整内容</summary><div className="ac-mod-content">{post.content}</div></details>}
     </div>
@@ -147,6 +195,7 @@ export default function AdminPosts() {
       <div className="ac-action-group">
         <button type="button" className="ac-btn" disabled={loading || !!error || !!busy[post.id]} onClick={() => togglePin(post)}>{busy[post.id] === 'pin' ? '置顶更新中…' : post.pinned ? '取消置顶' : '置顶'}</button>
         <button type="button" className="ac-btn" aria-pressed={!!post.has_nsfw} disabled={loading || !!error || !!busy[post.id]} onClick={() => setNsfw(post)}>{busy[post.id] === 'nsfw' ? '标记更新中…' : post.has_nsfw ? '取消敏感标记' : '标记敏感'}</button>
+        <button type="button" className="ac-btn" disabled={loading || !!error || !!busy[post.id]} onClick={() => openWarning(post)}>{busy[post.id] === 'warning' ? '警告更新中…' : '编辑内容警告'}</button>
         <button type="button" className="ac-btn" disabled={loading || !!error || !!busy[post.id]} onClick={() => setModerationPost(post)}>违规处理</button>
         <button type="button" className="ac-btn danger" disabled={loading || !!error || !!busy[post.id]} onClick={() => remove(post)}>{busy[post.id] === 'delete' ? '删除中…' : '删除帖子'}</button>
       </div>
@@ -168,7 +217,7 @@ export default function AdminPosts() {
             <div className="ac-action-group"><button type="submit" className="ac-btn primary">应用搜索</button><button type="button" className="ac-btn" onClick={resetSearch}>重置</button></div>
           </form>
           <p className="ac-mod-applied" aria-live="polite">已应用：{query.q ? `关键词「${query.q}」` : '全部帖子'} · 第 {query.page} 页{draftChanged && <strong> · 输入尚未应用</strong>}</p>
-          <p className="ac-mod-note">置顶只调整展示；敏感标记影响前台提示与媒体遮挡；删除不可恢复。</p>
+          <p className="ac-mod-note">置顶只调整展示；敏感标记影响前台提示与媒体遮挡；编辑内容警告不改变敏感标记；删除不可恢复。</p>
           <section aria-label="帖子结果" aria-busy={loading} className="ac-mod-results">
             {error && <div className="ac-mod-feedback"><ErrorBox msg={error} />{list !== null && <p className="ac-mod-note">刷新失败，保留上次结果；请重试后再操作。</p>}<button type="button" className="ac-btn" onClick={() => load(queryRef.current)}>重试加载帖子</button></div>}
             {loading && <Loading text={list !== null ? '正在刷新帖子，暂时保留上次结果…' : '正在加载帖子…'} />}
@@ -198,6 +247,18 @@ export default function AdminPosts() {
             {list !== null && <fieldset className="ac-mod-pagination" disabled={loading || !!error}><Pagination page={pagination.page} totalPages={pagination.totalPages} total={pagination.total} onChange={nextPage => setQuery(previous => ({ ...previous, page: nextPage }))} /></fieldset>}
           </section>
         </Card>
+        <Modal open={!!warningEditor} onClose={closeWarning} title={`编辑帖子 #${warningEditor?.id} 的内容警告`} className="ac-moderation" footer={<>
+          <button type="button" className="ac-btn" disabled={warningSaving} onClick={closeWarning}>取消</button>
+          <button type="button" className="ac-btn" disabled={warningSaving || !warningEditor?.original} onClick={() => saveWarning(true)}>清除警告</button>
+          <button type="button" className="ac-btn primary" disabled={warningSaving || warningTooLong || warningEditor?.draft.trim() === warningEditor?.original} onClick={() => saveWarning()}>{warningSaving ? '提交中…' : '保存内容警告'}</button>
+        </>}>
+          {warningEditor && <>
+            <FormField label="内容警告" htmlFor="admin-post-content-warning" hint={`去除首尾空白后 ${warningLength} / ${POST_CONTENT_WARNING_LIMIT} 个字符单位；留空保存会清除警告。`}>
+              <textarea id="admin-post-content-warning" className="ac-textarea" rows={4} data-autofocus aria-invalid={warningTooLong} value={warningEditor.draft} disabled={warningSaving} onChange={event => changeWarning(event.target.value)} />
+            </FormField>
+            <ErrorBox msg={warningTooLong ? `内容警告最多 ${POST_CONTENT_WARNING_LIMIT} 个字符单位` : warningEditor.error} />
+          </>}
+        </Modal>
       </div>
       <PostModerationModal
         post={moderationPost}

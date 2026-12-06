@@ -31,7 +31,7 @@ function harness(name, apiOverrides = {}, confirmReply = async () => true) {
   const end = text.indexOf(endMarker, start);
   assert.ok(start > 0 && end > start, `${name} 状态逻辑可定位`);
   const returned = {
-    posts: 'q, setQ, query, setQuery, resource, list, loading, error, busy, actionErrors, draftChanged, applySearch, resetSearch, load, togglePin, setNsfw, remove',
+    posts: 'q, setQ, query, setQuery, resource, list, loading, error, busy, actionErrors, draftChanged, applySearch, resetSearch, load, togglePin, setNsfw, remove, warningEditor, warningLength, warningTooLong, warningSaving, openWarning, closeWarning, changeWarning, saveWarning',
     comments: 'q, setQ, postId, setPostId, query, setQuery, resource, list, loading, error, busy, actionErrors, draftChanged, applySearch, resetSearch, load, remove',
     reports: 'query, setQuery, resource, list, loading, error, view, setView, dismissTarget, dismissReason, setDismissReason, busy, actionErrors, load, changeFilter, handleContent, acceptFriend, dismissFriend, openDismiss, closeDismiss',
     albumReports: 'query, setQuery, resource, list, loading, error, detailTarget, detail, checked, setChecked, previews, setPreviews, detailLoading, detailError, actionError, busy, diff, detailDisabled, blockedCount, loadList, openDetail, closeDetail, readDetail, refreshDetail, applyBlock, handleResolve',
@@ -56,7 +56,7 @@ function harness(name, apiOverrides = {}, confirmReply = async () => true) {
     return implementation(...args);
   }]));
   const context = {
-    ...albumModel, adminAPI, PAGE_SIZE: 20,
+    ...albumModel, adminAPI, PAGE_SIZE: 20, POST_CONTENT_WARNING_LIMIT: 500,
     STATUS_LABELS: { pending: '待处理', resolved: '已处理', dismissed: '已驳回' },
     STATUS_TABS: [{ value: 'open', label: '待处理' }, { value: 'resolved', label: '已处理' }, { value: 'all', label: '全部' }],
     useToast: () => ({ success: text => successes.push(text), error: text => errors.push(text) }),
@@ -374,6 +374,78 @@ test('帖子单条置顶/敏感/删除都确认；保持精确参数、逐条锁
   waiting[1].resolve({}); await second; await locks.flush();
   assert.deepEqual(plain(locks.state.busy), {});
   locks.dispose();
+});
+
+test('帖子内容警告：列表回填、500 字符单位、去空白保存、忙碌锁、失败保留原始草稿与清除', async () => {
+  const initial = { ...post, spoiler_text: '现有警告', has_nsfw: true, pinned: true };
+  let serverPost = initial;
+  let pending = deferred();
+  const h = harness('posts', {
+    posts: async () => ({ posts: [serverPost] }),
+    setPostContentWarning: async (_id, value) => {
+      await pending.promise;
+      serverPost = { ...serverPost, spoiler_text: value };
+      return { spoiler_text: value };
+    },
+  });
+  await h.flush();
+  h.state.openWarning(h.state.list[0]); h.render();
+  assert.equal(h.state.warningEditor.draft, initial.spoiler_text);
+  await h.state.saveWarning();
+  assert.equal(h.calls.filter(call => call.method === 'setPostContentWarning').length, 0, '无变更不提交');
+  h.state.changeWarning('😀'.repeat(251)); h.render();
+  assert.equal(h.state.warningLength, 502);
+  assert.equal(h.state.warningTooLong, true);
+  await h.state.saveWarning();
+  assert.equal(h.calls.filter(call => call.method === 'setPostContentWarning').length, 0);
+  const value = '😀'.repeat(250);
+  const draft = `  ${value}  `;
+  h.state.changeWarning(draft); h.render();
+  assert.equal(h.state.warningLength, 500);
+  const failed = h.state.saveWarning();
+  await h.state.saveWarning(true);
+  h.state.closeWarning();
+  h.state.changeWarning('提交期间不可编辑');
+  await h.state.remove(initial);
+  h.render();
+  assert.equal(h.state.warningSaving, true);
+  assert.deepEqual(h.calls.filter(call => call.method === 'setPostContentWarning').map(call => call.args), [['7', value]]);
+  assert.equal(h.calls.filter(call => call.method === 'deletePost').length, 0);
+  pending.reject(new Error('fixture-write-failure')); await failed; await h.flush();
+  assert.equal(h.state.warningEditor.draft, draft);
+  assert.equal(h.state.warningEditor.error, 'fixture-write-failure');
+  assert.equal(h.state.warningSaving, false);
+  assert.equal(h.state.list[0].spoiler_text, initial.spoiler_text);
+  assert.equal(h.successes.length, 0);
+  pending = deferred(); pending.resolve();
+  await h.state.saveWarning(); await h.flush();
+  assert.equal(h.state.warningEditor, null);
+  assert.deepEqual(plain(h.state.list[0]), { ...initial, spoiler_text: value });
+  assert.equal(h.calls.at(-1).method, 'posts');
+  h.state.openWarning(h.state.list[0]); h.render();
+  h.state.changeWarning('先保留这份草稿'); h.render();
+  pending = deferred(); pending.reject(new Error('fixture-clear-failure'));
+  await h.state.saveWarning(true); await h.flush();
+  assert.equal(h.state.warningEditor.draft, '先保留这份草稿');
+  assert.equal(h.state.warningEditor.error, 'fixture-clear-failure');
+  pending = deferred(); pending.resolve();
+  h.state.changeWarning(' \n '); h.render();
+  await h.state.saveWarning(); await h.flush();
+  assert.deepEqual(h.calls.filter(call => call.method === 'setPostContentWarning').at(-1).args, ['7', '']);
+  assert.deepEqual(plain(h.state.list[0]), { ...initial, spoiler_text: '' });
+  assert.equal(h.successes.at(-1), '内容警告已清除');
+  h.state.openWarning(h.state.list[0]); h.render();
+  assert.equal(h.state.warningEditor.draft, '');
+  h.state.closeWarning(); h.render();
+  assert.equal(h.state.warningEditor, null);
+  h.state.openWarning(h.state.list[0]); h.render();
+  h.state.changeWarning('再次设置'); h.render();
+  await h.state.saveWarning(); await h.flush();
+  h.state.openWarning(h.state.list[0]); h.render();
+  await h.state.saveWarning(true); await h.flush();
+  assert.equal(h.state.warningEditor, null);
+  assert.equal(h.state.list[0].spoiler_text, '');
+  h.dispose();
 });
 
 test('评论删除只传评论 ID，确认含所属帖子与作者，失败保留文本与单条错误', async () => {

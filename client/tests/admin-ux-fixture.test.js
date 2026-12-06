@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'vite';
 import { createAdminUXRouter, validateRouteCoverage, ADMIN_PAGE_DEFINITIONS, FIXTURE_PLATFORM, FIXTURE_SCENARIOS } from './admin-ux-fixture-router.js';
 import { createAdminUXRequestHandler, FIXTURE_CSP, isProtectedRequest, validateUnknownAPINeverForwarded } from './admin-ux-fixture-server.js';
 import { createAdminIdentityAPI } from '../src/adminIdentity/api.js';
@@ -116,6 +117,56 @@ test('normal 帖子/评论与两种举报都有持久到内存的写后读', asy
   await json200(router, '/api/friend-request/admin/reports/401/accept', 'POST', {});
   await json200(router, '/api/friend-request/admin/reports/402/dismiss', 'POST', { reply: '合成驳回说明' });
   assert.equal((await json200(router, '/api/friend-request/admin/reports?status=dismissed')).reports.find(report => report.id === 402).admin_reply, '合成驳回说明');
+});
+
+test('实际管理 API 通过内存 mock 保存和清除内容警告，不改动帖子其他字段', async t => {
+  const router = createAdminUXRouter();
+  const server = await createServer({ configFile: false, envFile: false, root: new URL('../', import.meta.url).pathname, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
+  t.after(() => server.close());
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (input, options) => {
+    const path = String(input);
+    assert.match(path, /^\/api\/admin\/posts(?:[/?]|$)/);
+    calls.push({ path, ...options });
+    return fetcher(router)(path, options);
+  };
+  const { adminAPI } = await server.ssrLoadModule('/src/api');
+  const readPost = async () => (await adminAPI.posts()).posts.find(post => post.id === 101);
+  const initial = await readPost();
+  assert.equal(initial.spoiler_text, '合成内容警告：剧情透露');
+  const long = '😀'.repeat(250);
+  assert.deepEqual(await adminAPI.setPostContentWarning(101, `  ${long}  `), { spoiler_text: long });
+  const write = calls.at(-1);
+  assert.equal(write.path, '/api/admin/posts/101/content-warning');
+  assert.equal(write.method, 'PATCH');
+  assert.equal(write.headers['Content-Type'], 'application/json');
+  assert.equal(write.credentials, 'include');
+  assert.deepEqual(JSON.parse(write.body), { spoiler_text: long });
+  assert.deepEqual(await readPost(), { ...initial, spoiler_text: long });
+
+  const count = calls.length;
+  await assert.rejects(adminAPI.setPostContentWarning(101, long + 'a'), /500/);
+  await assert.rejects(adminAPI.setPostContentWarning(101, null), /文本/);
+  assert.equal(calls.length, count);
+  const path = '/api/admin/posts/101/content-warning';
+  assert.equal((await request(router, path, 'PATCH', { spoiler_text: long + 'a' })).status, 422);
+  assert.equal((await request(router, path, 'PATCH', { spoiler_text: null })).status, 422);
+  await assert.rejects(adminAPI.setPostContentWarning('not / found', ''), { status: 404 });
+  assert.equal(calls.at(-1).path, '/api/admin/posts/not%20%2F%20found/content-warning');
+  assert.equal((await readPost()).spoiler_text, long);
+  assert.deepEqual(await adminAPI.setPostContentWarning(101, '  \n  '), { spoiler_text: '' });
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { spoiler_text: '' });
+  assert.deepEqual(await readPost(), { ...initial, spoiler_text: '' });
+
+  router.setup({ scenario: 'errorwrite' });
+  const beforeFailure = await readPost();
+  await assert.rejects(adminAPI.setPostContentWarning(101, ''), { status: 503 });
+  assert.deepEqual(await readPost(), beforeFailure);
+
+  globalThis.fetch = async () => Response.json({});
+  await assert.rejects(adminAPI.setPostContentWarning(101, '未确认的更新'), /未返回有效的内容警告/);
 });
 
 test('normal 产品/品牌和徽章 CRUD、持有人颁发/收回', async () => {

@@ -9,7 +9,7 @@ export function createCommunityState({ scenario = 'normal', now }) {
     const id = index + 1;
     return { id, username: ['fixture_super', 'fixture_admin', 'fixture_user', 'fixture_member'][index] || `fixture_member_${id}`, display_name: ['合成超级管理员', '合成管理员', '合成测试用户', '合成待提升用户'][index] || `合成成员 ${id}`, role: id <= 2 ? 'admin' : 'user', is_super_admin: id === 1, email: `fixture_${id}@example.invalid`, avatar: IMAGE, qq_bound: id === 3 || id === 5, banned: id === 6, created_at: iso(now - id * 86400), last_login_at: iso(now - id * 60), points: id * 10, bio: '仅用于本地管理界面验收的虚构资料。' };
   });
-  const posts = Array.from({ length: scenario === 'longlists' ? 95 : 6 }, (_, index) => ({ id: 101 + index, user: copy(users[2 + index % 4]), username: users[2 + index % 4].username, content: `合成帖子 ${index + 1}：这是一条社区管理验收内容。` + (index % 2 ? '长文本换行与展开收起。\n'.repeat(18) : '仅保存在内存。'), pinned: index === 0, has_nsfw: index === 2, is_announcement: index === 0, like_count: index + 4, comment_count: 2, created_at: iso(now - index * 3600), images: [] }));
+  const posts = Array.from({ length: scenario === 'longlists' ? 95 : 6 }, (_, index) => ({ id: 101 + index, user: copy(users[2 + index % 4]), username: users[2 + index % 4].username, content: `合成帖子 ${index + 1}：这是一条社区管理验收内容。` + (index % 2 ? '长文本换行与展开收起。\n'.repeat(18) : '仅保存在内存。'), pinned: index === 0, spoiler_text: index === 0 ? '合成内容警告：剧情透露' : '', has_nsfw: index === 2, is_announcement: index === 0, like_count: index + 4, comment_count: 2, created_at: iso(now - index * 3600), images: [] }));
   const comments = Array.from({ length: scenario === 'longlists' ? 73 : 6 }, (_, index) => ({ id: 201 + index, post_id: posts[index % posts.length].id, user: copy(users[2 + index % 4]), content: `合成评论 ${index + 1}。` + (index % 2 ? '评论完整段落需要可以展开。\n'.repeat(12) : '无真实社区内容。'), like_count: index + 1, created_at: iso(now - index * 1800) }));
   const reports = Array.from({ length: scenario === 'longlists' ? 65 : 6 }, (_, index) => ({ id: 301 + index, target_type: index % 2 ? 'comment' : 'post', target_id: index % 2 ? comments[0].id : posts[1].id, content_preview: '合成被举报内容；用于检查详情、驳回和仅处理/删除内容。', reporter_name: users[3].username, reason: '本地合成举报：请核实是否违反社区规则。', status: ['pending', 'pending', 'resolved', 'dismissed'][index % 4], created_at: iso(now - index * 2400) }));
   const friendReports = reports.map((row, index) => ({ ...row, id: 401 + index, request_id: 501 + index, request_user_id: users[2].id, request_username: users[2].username, request_user_email: users[2].email, request_title: '合成交友请求', request_description: '用于检查交友请求举报的采纳、驳回和回复；无真实个人信息。', looking_for: '合成测试伙伴', admin_reply: row.status === 'dismissed' ? '已完成本地复核' : '' }));
@@ -87,6 +87,14 @@ export function registerCommunityRoutes(registry, state, { scenario, now, appCli
   }
   add('posts', 'POST', '/api/admin/posts/:id/pin', ({ ids }) => { const post = state.posts.find(row => String(row.id) === ids.id); if (!post) return missing(); post.pinned = !post.pinned; return ok({ pinned: post.pinned }); });
   add('posts', 'PATCH', '/api/admin/posts/:id/nsfw', ({ ids, body }) => { const post = state.posts.find(row => String(row.id) === ids.id); if (!post) return missing(); if (typeof body?.has_nsfw !== 'boolean') return fail(422, 'invalid_nsfw'); post.has_nsfw = body.has_nsfw; return ok({ has_nsfw: post.has_nsfw }); });
+
+  add('posts', 'PATCH', '/api/admin/posts/:id/content-warning', ({ ids, body }) => {
+    const post = state.posts.find(row => String(row.id) === ids.id);
+    if (!post) return missing();
+    if (typeof body?.spoiler_text !== 'string' || body.spoiler_text.trim().length > 500) return fail(422, 'invalid_content_warning');
+    post.spoiler_text = body.spoiler_text.trim();
+    return ok({ spoiler_text: post.spoiler_text });
+  });
 
   add('reports', 'GET', '/api/reports/admin', ({ params }) => ok(paginate(visible(state.reports).filter(row => !params.get('status') || row.status === params.get('status')), params, 'reports')));
   add('reports', 'PATCH', '/api/reports/admin/:id', ({ ids, body }) => {
