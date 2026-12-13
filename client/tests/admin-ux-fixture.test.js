@@ -28,10 +28,10 @@ const invokeHTTP = async (handler, { path = '/api/unknown', method = 'GET', body
   await handler(req, res); return res;
 };
 
-test('完整 17 Web / 16 Mobile 路由读覆盖，并与实际生产 route map 对齐', async () => {
+test('完整 18 Web / 17 Mobile 路由读覆盖，并与实际生产 route map 对齐', async () => {
   const router = createAdminUXRouter();
   const report = await validateRouteCoverage(router);
-  assert.equal(report.expected, FIXTURE_PLATFORM === 'web' ? 17 : 16);
+  assert.equal(report.expected, FIXTURE_PLATFORM === 'web' ? 18 : 17);
   assert.equal(report.covered, report.expected, JSON.stringify(report.pages.filter(page => !page.covered)));
   const source = await readFile(new URL(FIXTURE_PLATFORM === 'web' ? '../src/App.jsx' : '../src/AdminRoutes.jsx', import.meta.url), 'utf8');
   const real = [...source.matchAll(/<Route\s+path="(\/admin(?:\/[^"*]+)?)"/g)].map(match => match[1]);

@@ -9,7 +9,7 @@ import { NBW_UPSTREAM_HOST_PATH, createNBWUpstreamFixture } from '../src/nbwUpst
 import { createNovelFixture } from '../src/novelReview/fixture.js';
 import { createObservationFixture } from '../src/userObservation/fixture.js';
 import { createAlipayPolicyFixture } from './alipay-policy-fixture.js';
-import { copy, createRouteRegistry, fail, isWrite, missing, ok } from './admin-ux-fixture/core.js';
+import { UUID, copy, createReceipts, createRouteRegistry, fail, isWrite, missing, ok } from './admin-ux-fixture/core.js';
 import { createCommunityState, registerCommunityRoutes } from './admin-ux-fixture/community.js';
 import { registerCatalogRoutes } from './admin-ux-fixture/catalog.js';
 import { registerVerificationRoutes } from './admin-ux-fixture/verification.js';
@@ -44,6 +44,7 @@ export const ADMIN_PAGE_DEFINITIONS = Object.freeze([
   { path: '/admin/posts', module: 'posts', label: '帖子', reads: ['/api/admin/posts'] },
   { path: '/admin/comments', module: 'comments', label: '评论', reads: ['/api/admin/comments'] },
   { path: '/admin/novels', module: 'novels', label: '小说完整审核', reads: ['/api/admin/novels/rebuild/reviews', '/api/admin/novels/rebuild/works', '/api/admin/novels/rebuild/reports', '/api/admin/novels/rebuild/ai-policy'] },
+  { path: '/admin/qq-groups', module: 'qqGroups', label: 'QQ群收录审核', reads: ['/api/admin/qq-groups/reviews', '/api/admin/qq-groups/suspected-removals'] },
   { path: '/admin/reports', module: 'reports', label: '两类举报', reads: ['/api/reports/admin', '/api/friend-request/admin/reports'] },
   { path: '/admin/album-reports', module: 'albumReports', label: '相册举报（Web）', reads: ['/api/admin/album-reports'] },
   { path: '/admin/security', module: 'security', label: '安全与定向观察', reads: ['/api/admin/security/stats', '/api/admin/security/logs', '/api/admin/user-observation/policy', '/api/admin/user-observation/targets'] },
@@ -106,6 +107,55 @@ export function createAdminUXRouter({ platform = FIXTURE_PLATFORM, scenario: ini
     for (const path of ['/ai-policy', '/reviews', '/reviews/:id', '/reviews/:id/chapters/:chapterId', '/works', '/works/:id', '/works/:id/reviews', '/reports']) add('novels', 'GET', novelRoot + path, novelHandler);
     add('novels', 'PUT', novelRoot + '/ai-policy', novelHandler);
     for (const path of ['/reviews/:id/claim', '/reviews/:id/release', '/reviews/:id/decision', '/reviews/:id/ai', '/works/:id/action', '/reports/:id/decision', '/creators/:id/action']) add('novels', 'POST', novelRoot + path, novelHandler);
+    const qqRoot = '/api/admin/qq-groups';
+    const qqReview = { id: '00000000-0000-4000-8000-000000000201', status: 'pending', version: 1, submitter_id: 2, submitter_name: '合成投稿人', name: '合成群聊', group_number: '123456789', type: 'general', province: null, member_count: 128, description: '仅本地合成数据', avatar_url: null, submitted_at: now(), reason: null, group_id: null, post_id: null };
+    const qqSuspicions = [true, false].map((banned, index) => ({ banned, pending: true, row: {
+      id: `00000000-0000-4000-8000-00000000020${index + 2}`, name: banned ? '合成明确封禁群' : '合成待核实群',
+      group_number: `12345679${index}`, type: 'local', province: '44', member_count: null, description: '仅本地合成数据',
+      avatar_url: null, version: 3, link_revision: 5, suspected_at: now(),
+    } }));
+    const qqReceipts = new Map();
+    const validCounter = value => Number.isSafeInteger(value) && value > 0 && value < Number.MAX_SAFE_INTEGER;
+    const qqWrite = (ctx, removal, perform) => {
+      const { decision, version, link_revision } = ctx.body;
+      const reason = typeof ctx.body.reason === 'string' ? ctx.body.reason.trim() || null : null;
+      const allowed = removal ? ['keep', 'remove'] : ['approve', 'reject'];
+      const fields = removal ? ['decision', 'reason', 'version', 'link_revision'] : ['decision', 'reason', 'version'];
+      if (!allowed.includes(decision) || !validCounter(version) || (removal && !validCounter(link_revision))
+        || ((removal || decision === 'reject') && !reason) || (ctx.body.reason != null && typeof ctx.body.reason !== 'string')
+        || reason?.includes('\0') || reason?.length > 500 || Object.keys(ctx.body).some(key => !fields.includes(key))) return fail(400, 'qq_group_invalid_request');
+      if (!UUID.test(ctx.operationId)) return fail(400, 'qq_group_idempotency_key_invalid');
+      if (!qqReceipts.has(ctx.actor.id)) qqReceipts.set(ctx.actor.id, createReceipts());
+      return qqReceipts.get(ctx.actor.id)(ctx.operationId.toLowerCase(), JSON.stringify([ctx.path, decision, reason, version, link_revision]), () => perform(reason));
+    };
+    add('qqGroups', 'GET', `${qqRoot}/reviews`, ctx => {
+      const status = ctx.params.get('status') ?? 'pending';
+      if (!['pending', 'approved', 'rejected'].includes(status)) return fail(400, 'qq_group_invalid_request');
+      return ok({ items: scenario !== 'empty' && qqReview.status === status ? [qqReview] : [], next_cursor: null });
+    });
+    add('qqGroups', 'GET', `${qqRoot}/reviews/:id`, ctx => scenario !== 'empty' && ctx.ids.id === qqReview.id
+      ? ok({ ...qqReview, share_url: 'https://qm.qq.com/q/syntheticFixture' }) : fail(404, 'qq_group_review_not_found'));
+    add('qqGroups', 'POST', `${qqRoot}/reviews/:id/decision`, ctx => qqWrite(ctx, false, reason => {
+      if (scenario === 'empty' || ctx.ids.id !== qqReview.id) return fail(404, 'qq_group_review_not_found');
+      if (qqReview.status !== 'pending' || qqReview.version !== ctx.body.version) return fail(409, 'qq_group_version_conflict');
+      const approved = ctx.body.decision === 'approve';
+      Object.assign(qqReview, { status: approved ? 'approved' : 'rejected', version: qqReview.version + 1, reason,
+        group_id: approved ? '00000000-0000-4000-8000-000000000204' : null, post_id: approved ? '9007199254740993' : null });
+      return ok({ review: qqReview, group_id: qqReview.group_id, post_id: qqReview.post_id });
+    }));
+    add('qqGroups', 'GET', `${qqRoot}/suspected-removals`, () => ok({
+      items: scenario === 'empty' ? [] : qqSuspicions.filter(entry => entry.pending).map(entry => entry.row), next_cursor: null,
+    }));
+    add('qqGroups', 'POST', `${qqRoot}/suspected-removals/:id/decision`, ctx => qqWrite(ctx, true, () => {
+      const entry = qqSuspicions.find(({ row }) => row.id === ctx.ids.id);
+      if (scenario === 'empty' || !entry) return fail(404, 'qq_group_not_found');
+      const { row } = entry;
+      if (!entry.pending || row.version !== ctx.body.version || row.link_revision !== ctx.body.link_revision) return fail(409, 'qq_group_version_conflict');
+      const remove = ctx.body.decision === 'remove';
+      if (remove && !entry.banned) return fail(409, 'qq_group_ban_unconfirmed');
+      entry.pending = false;
+      return ok({ id: row.id, state: remove ? 'removed' : 'available', version: ++row.version, link_revision: ++row.link_revision });
+    }));
     const observationHandler = ctx => observation.respond(ctx.path, { method: ctx.method, params: ctx.params, body: ctx.body, actorId: isSuperAdmin(ctx.actor) ? 1 : 2, operationId: ctx.operationId });
     const observationRoot = '/api/admin/user-observation';
     for (const path of ['/policy', '/targets', '/targets/:id', '/targets/:id/days', '/targets/:id/ips', '/targets/:id/requests', '/legacy/:id']) add('security', 'GET', observationRoot + path, observationHandler, { superOnly: true });

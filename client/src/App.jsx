@@ -69,6 +69,7 @@ const BabyVerificationStatus = lazy(() => import('./pages/BabyVerificationStatus
 const AdminPosts = lazy(() => import('./pages/admin/posts'));
 const AdminComments = lazy(() => import('./pages/admin/comments'));
 const AdminNovels = lazy(() => import('./pages/admin/novels'));
+const AdminQQGroups = lazy(() => import('./pages/admin/qqGroups'));
 const AdminDiapers = lazy(() => import('./pages/admin/diapers'));
 const AdminBadges = lazy(() => import('./pages/admin/badges'));
 const AdminReports = lazy(() => import('./pages/admin/reports'));
@@ -132,6 +133,7 @@ const ROUTE_TITLES = {
   '/admin/posts': '帖子管理 — ABDL Space',
   '/admin/comments': '评论管理 — ABDL Space',
   '/admin/novels': '小说作品 — ABDL Space',
+  '/admin/qq-groups': 'QQ群收录审核 — ABDL Space',
   '/admin/reports': '举报中心 — ABDL Space',
   '/admin/album-reports': '相册举报 — ABDL Space',
   '/admin/security': '安全中心 — ABDL Space',
@@ -381,6 +383,7 @@ export default function App() {
                   <Route path="/admin/posts" element={<AdminPosts />} />
                   <Route path="/admin/comments" element={<AdminComments />} />
                   <Route path="/admin/novels" element={<AdminNovels />} />
+                  <Route path="/admin/qq-groups" element={<AdminQQGroups />} />
                   <Route path="/admin/reports" element={<AdminReports />} />
                   <Route path="/admin/album-reports" element={<AdminAlbumReports />} />
                   <Route path="/admin/security" element={<AdminSecurity />} />

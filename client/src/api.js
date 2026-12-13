@@ -13,6 +13,7 @@ import { createTranslationPolicyAPI } from './translationPolicy/api.js';
 import { createTranslationGlossaryAPI } from './translationGlossary/api.js';
 import { createNBWUpstreamAPI } from './nbwUpstream/api.js';
 import { createNovelReviewAPI } from './novelReview/api.js';
+import { createQQGroupReviewAPI } from './qqGroupReview/api.js';
 import { isReservedAppClientSetting } from './appClients/model.js';
 import { withAvatarPreviews } from './utils/mediaUrl.js';
 import { NBWError, getNBWEndpointState, hasNBWDisplayData, markNBWAcquisition } from './utils/nbwEndpoints.js';
@@ -1256,6 +1257,7 @@ export const adminAPI = {
 
   // ── 小说管理：完整快照审核，不再允许旧入口直接发布或离线假成功 ──
   get novelReview() { return createNovelReviewAPI(apiFetch); },
+  get qqGroupReview() { return createQQGroupReviewAPI(apiFetch); },
   novels: (params, options) => adminAPI.novelReview.works(params, options),
   novelStatus: async () => { throw new Error('旧小说状态直改已停用，请在完整候选审核中认领并填写理由后提交人工决定。'); },
 
