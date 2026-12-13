@@ -129,12 +129,22 @@ export function createQQGroupReviewAPI(request, { createId = () => crypto.random
       if (!['approve', 'reject'].includes(decision)) throw fail('审核操作无效。', 'INVALID_INPUT');
       const body = { decision, reason: decisionReason(reason, decision === 'reject'), version: targetVersion(version) };
       const receipt = await invoke(`/reviews/${id}/decision`, { body, signal });
-      const review = reviewFields(receipt?.review);
+      if (!record(receipt)) throw fail('未收到有效的审核回执。');
+      const review = reviewFields(receipt.review);
       const approved = decision === 'approve';
-      if (review.id !== id || review.version !== version + 1 || review.status !== (approved ? 'approved' : 'rejected')
-        || review.reason !== body.reason || !(approved ? isId(receipt.group_id) : receipt.group_id === null)
-        || receipt.post_id !== review.post_id
-        || (Object.hasOwn(receipt.review, 'group_id') && receipt.review.group_id !== receipt.group_id)) {
+      const nextVersion = version + 1;
+      // 退役会再增加一个版本；重试返回当前的脱敏记录，而非原回执。
+      const validVersion = review.version === nextVersion ? review.type !== null : review.version === nextVersion + 1
+        && ['type', 'name', 'group_number', 'province', 'member_count', 'description', 'avatar_url', 'reason']
+          .every(key => receipt.review[key] === null);
+      // 服务端可能清除邀请信息，理由以实际保存的文本为准。
+      const savedReason = review.reason;
+      const validReason = savedReason === null || (body.reason !== null && savedReason.length > 0 && savedReason.length <= 500
+        && savedReason === savedReason.trim() && !savedReason.includes('\0'));
+      if (review.id !== id || !validVersion || review.status !== (approved ? 'approved' : 'rejected')
+        || !validReason || !(approved ? isId(receipt.group_id) : receipt.group_id === null)
+        || receipt.post_id !== review.post_id || receipt.review.group_id !== receipt.group_id
+        || Object.hasOwn(receipt.review, 'share_url')) {
         throw fail('未收到有效的审核回执。');
       }
       return { review, group_id: receipt.group_id, post_id: receipt.post_id };

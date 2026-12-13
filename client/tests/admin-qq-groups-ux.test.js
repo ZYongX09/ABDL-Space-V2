@@ -184,6 +184,86 @@ test('真实 apiFetch 对接 QQ 审核：状态、私有详情、审批回执及
   assert.deepEqual([rejected.review.status, rejected.review.reason, rejected.group_id, rejected.post_id], ['rejected', '核验不通过', null, null]);
 });
 
+const REVIEW_ID = '00000000-0000-4000-8000-000000000201';
+const GROUP_ID = '00000000-0000-4000-8000-000000000204';
+
+function decisionReceipt(decision, reason) {
+  const approved = decision === 'approve';
+  const association = { group_id: approved ? GROUP_ID : null, post_id: approved ? POST_ID : null };
+  return { ...association, review: {
+    id: REVIEW_ID, status: approved ? 'approved' : 'rejected', version: 2,
+    submitter_id: 2, submitter_name: '合成投稿人', submitted_at: 1800000000,
+    type: 'local', name: '合成群聊', group_number: '123456789', province: '44', member_count: 128,
+    description: '仅本地合成数据', avatar_url: 'https://p.qlogo.cn/gh/123456789/123456789/0', reason, ...association,
+  } };
+}
+
+const patchReview = (receipt, fields) => ({ ...receipt, review: { ...receipt.review, ...fields } });
+const retiredFields = ['type', 'name', 'group_number', 'province', 'member_count', 'description', 'avatar_url', 'reason'];
+const retiredReceipt = receipt => patchReview(receipt, {
+  ...Object.fromEntries(retiredFields.map(field => [field, null])), version: receipt.review.version + 1,
+});
+
+test('审核回执采用服务端保存的理由，允许删除邀请信息后为空', async () => {
+  for (const [decision, reason, saved] of [
+    ['approve', `核验通过 ${INVITE} syntheticFixture`, '核验通过'],
+    ['reject', `资料不符 ${INVITE}`, '资料不符'],
+    ['reject', INVITE, null],
+  ]) {
+    const api = createQQGroupReviewAPI(async (path, options) => {
+      assert.equal(path, `${ROOT}/reviews/${REVIEW_ID}/decision`);
+      assert.deepEqual(JSON.parse(options.body), { decision, reason, version: 1 });
+      return decisionReceipt(decision, saved);
+    });
+    const receipt = await api.decide(REVIEW_ID, decision, reason, 1);
+    assert.equal(receipt.review.reason, saved);
+  }
+});
+
+test('审批及驳回的同键重试接受退役后的脱敏回执并保留关联', async () => {
+  for (const decision of ['approve', 'reject']) {
+    const reason = '合成审核理由';
+    const initial = decisionReceipt(decision, reason);
+    const keys = [];
+    const api = createQQGroupReviewAPI(async (_path, { headers }) => {
+      keys.push(headers['Idempotency-Key']);
+      return keys.length === 1 ? initial : retiredReceipt(initial);
+    });
+    const first = await api.decide(REVIEW_ID, decision, reason, 1);
+    const replay = await api.decide(REVIEW_ID, decision, reason, 1);
+    assert.match(keys[0], UUID);
+    assert.deepEqual(keys, [keys[0], keys[0]]);
+    const { group_id, post_id } = first;
+    const { id, status, submitter_id, submitter_name, submitted_at } = first.review;
+    assert.deepEqual(replay, { group_id, post_id, review: {
+      id, status, submitter_id, submitter_name, submitted_at, version: 3, post_id,
+      type: null, name: null, group_number: null, province: null, member_count: null, description: null, reason: null,
+    } });
+  }
+});
+
+test('审核回执仍拒绝错配关联、非法理由和不完整的退役脱敏', async () => {
+  const initial = decisionReceipt('approve', '合成审核理由');
+  const retired = retiredReceipt(initial);
+  for (const [label, receipt] of [
+    ['错配记录', patchReview(retired, { id: GROUP_ID })],
+    ['错配状态', retiredReceipt(decisionReceipt('reject', null))],
+    ['错配帖子', { ...retired, post_id: '42' }],
+    ['非字符串帖子编号', patchReview({ ...retired, post_id: 42 }, { post_id: 42 })],
+    ['错配群关联', patchReview(retired, { group_id: REVIEW_ID })],
+    ['缺少群关联', patchReview(retired, { group_id: undefined })],
+    ['旧版本', patchReview(initial, { version: 1 })],
+    ['超出退役版本', patchReview(retired, { version: 4 })],
+    ['未脱敏的高版本', patchReview(initial, { version: 3 })],
+    ...retiredFields.map(field => [`退役仍有 ${field}`, patchReview(retired, { [field]: initial.review[field] })]),
+    ['退役仍有邀请链接', patchReview(retired, { share_url: INVITE })],
+    ['非法保存理由', patchReview(initial, { reason: 'x'.repeat(501) })],
+  ]) {
+    const api = createQQGroupReviewAPI(async () => receipt);
+    await assert.rejects(api.decide(REVIEW_ID, 'approve', '合成审核理由', 1), { code: 'INVALID_RESPONSE' }, label);
+  }
+});
+
 test('分页编码、响应校验、取消与精确重试的 UUID', async () => {
   const id = '00000000-0000-4000-8000-000000000201';
   const calls = [];
